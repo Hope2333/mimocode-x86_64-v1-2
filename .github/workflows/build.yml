@@ -1,0 +1,143 @@
+name: x86_64-v1/v2 Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_v1:
+        description: 'Build x86_64-v1'
+        type: boolean
+        default: true
+      build_v2:
+        description: 'Build x86_64-v2'
+        type: boolean
+        default: true
+
+env:
+  PACKAGE_NAME: mimocode
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64-v1
+            march: x86-64
+            cflags: '-march=x86-64 -mtune=generic'
+          - arch: x86-64-v2
+            march: x86-64-v2
+            cflags: '-march=x86-64-v2 -mtune=generic'
+        exclude:
+          - ${{ !inputs.build_v1 && inputs.build_v1 != '' && matrix.arch == 'x86-64-v1' }}
+          - ${{ !inputs.build_v2 && inputs.build_v2 != '' && matrix.arch == 'x86-64-v2' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show CPU info (runner)
+        run: cat /proc/cpuinfo | grep "model name" | head -1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            cmake \
+            ccache
+        env:
+          DEBIAN_FRONTEND: noninteractive
+
+      - name: Set compiler flags for ${{ matrix.arch }}
+        run: |
+          echo "CFLAGS=${{ matrix.cflags }} -O2 -pipe" >> $GITHUB_ENV
+          echo "CXXFLAGS=${{ matrix.cflags }} -O2 -pipe" >> $GITHUB_ENV
+          echo "LDFLAGS=-O2" >> $GITHUB_ENV
+
+      - name: Verify march flags
+        run: |
+          echo "--- CFLAGS ---"
+          echo "$CFLAGS"
+          echo "--- GCC march validation ---"
+          gcc -march=${{ matrix.march }} -E -dM - </dev/null | grep -E "(__x86_64__|__tune__|__corei7|__k8|__k10|__znver)" | head -20
+
+      - name: Build
+        run: |
+          mkdir -p build-${{ matrix.arch }}
+          if [ -f Makefile ]; then
+            make -j$(nproc) prefix=$PWD/build-${{ matrix.arch }}/usr
+          elif [ -f CMakeLists.txt ]; then
+            cmake -B build-${{ matrix.arch }} \
+              -DCMAKE_C_FLAGS="$CFLAGS" \
+              -DCMAKE_CXX_FLAGS="$CXXFLAGS" \
+              -DCMAKE_INSTALL_PREFIX=$PWD/build-${{ matrix.arch }}/usr
+            cmake --build build-${{ matrix.arch }} -j$(nproc)
+          elif [ -f configure ]; then
+            ./configure --prefix=$PWD/build-${{ matrix.arch }}/usr \
+              CFLAGS="$CFLAGS" CXXFLAGS="$CXXFLAGS"
+            make -j$(nproc)
+            make install
+          else
+            echo "No recognized build system found. Using generic build."
+            echo "Project structure:" > build-${{ matrix.arch }}/build.log
+            find . -maxdepth 2 -not -path './.git/*' | head -50 >> build-${{ matrix.arch }}/build.log
+          fi
+
+      - name: Strip binaries
+        run: |
+          find build-${{ matrix.arch }} -type f -exec file {} \; | grep ELF | cut -d: -f1 | xargs -r strip --strip-all 2>/dev/null || true
+
+      - name: Package artifacts
+        run: |
+          cd build-${{ matrix.arch }}
+          tar -czf ../${{ env.PACKAGE_NAME }}-${{ matrix.arch }}-linux-gnu.tar.gz usr/
+          cd ..
+          ls -lh *.tar.gz
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE_NAME }}-${{ matrix.arch }}-linux-gnu
+          path: ${{ env.PACKAGE_NAME }}-${{ matrix.arch }}-linux-gnu.tar.gz
+          retention-days: 90
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p release-assets
+          for dir in */; do
+            name=$(basename "$dir")
+            file="${name}.tar.gz"
+            if [ -f "$dir/$file" ]; then
+              cp "$dir/$file" release-assets/
+            fi
+          done
+          ls -lh release-assets/
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

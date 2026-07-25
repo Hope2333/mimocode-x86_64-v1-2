@@ -144,10 +144,10 @@ jobs:
           BIN="upstream/packages/opencode/dist/mimocode-linux-x64-baseline/bin/mimo"
           [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
           PKG="mimocode-x86-64-v1-linux-gnu"
-          mkdir -p "$PKG/usr/bin"
-          cp "$BIN" "$PKG/usr/bin/mimocode"
-          chmod 755 "$PKG/usr/bin/mimocode"
-          tar -czf "dist/${PKG}.tar.gz" "$PKG/"
+          mkdir -p "dist/$PKG/usr/bin"
+          cp "$BIN" "dist/$PKG/usr/bin/mimocode"
+          chmod 755 "dist/$PKG/usr/bin/mimocode"
+          tar -czf "dist/${PKG}.tar.gz" -C dist "$PKG/"
           echo "✓ $(du -h dist/${PKG}.tar.gz | cut -f1)"
 
       - uses: actions/upload-artifact@v4
@@ -212,10 +212,10 @@ jobs:
           BIN="upstream/packages/opencode/dist/mimocode-linux-x64/bin/mimo"
           [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
           PKG="mimocode-x86-64-v2-linux-gnu"
-          mkdir -p "$PKG/usr/bin"
-          cp "$BIN" "$PKG/usr/bin/mimocode"
-          chmod 755 "$PKG/usr/bin/mimocode"
-          tar -czf "dist/${PKG}.tar.gz" "$PKG/"
+          mkdir -p "dist/$PKG/usr/bin"
+          cp "$BIN" "dist/$PKG/usr/bin/mimocode"
+          chmod 755 "dist/$PKG/usr/bin/mimocode"
+          tar -czf "dist/${PKG}.tar.gz" -C dist "$PKG/"
           echo "✓ $(du -h dist/${PKG}.tar.gz | cut -f1)"
 
       - uses: actions/upload-artifact@v4

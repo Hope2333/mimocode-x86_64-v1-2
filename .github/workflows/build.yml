@@ -1,22 +1,60 @@
 name: x86_64-v1/v2 Build (MiMo-Code)
 
+# ─── Trigger ───────────────────────────────────────────────────────
+# workflow_dispatch: manual with optional version input
+#   version — upstream MiMo-Code tag (e.g., v0.1.9). Empty = latest.
+#
+# Auto-creates release tag v<upstream>-<build-git-sha> on success.
+# No more manual tag pushes needed.
 on:
-  push:
-    branches: [master]
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Upstream MiMo-Code tag (vX.X.X). Empty = auto-detect'
+        required: false
+        default: ''
 
 env:
   UPSTREAM_REPO: XiaomiMiMo/MiMo-Code
 
 jobs:
   # ═══════════════════════════════════════════════════════════════════
+  # RESOLVE UPSTREAM VERSION
+  # ═══════════════════════════════════════════════════════════════════
+  resolve-version:
+    name: '🔍 Resolve upstream version'
+    runs-on: ubuntu-latest
+    outputs:
+      upstream_tag: ${{ steps.resolve.outputs.upstream_tag }}
+    steps:
+      - id: resolve
+        run: |
+          # Priority: manual version input > ref_name > auto-detect latest
+          INPUT="${{ github.event.inputs.version }}"
+          [ -z "$INPUT" ] && INPUT="${{ github.ref_name }}"
+          echo "Resolving from input: '$INPUT'"
+
+          if [[ "$INPUT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            && git ls-remote --tags "https://github.com/${{ env.UPSTREAM_REPO }}.git" \
+                 "refs/tags/${INPUT}" | grep -q .; then
+            echo "upstream_tag=$INPUT" >> "$GITHUB_OUTPUT"
+            echo "✓ Using: $INPUT"
+          else
+            LATEST=$(git ls-remote --tags "https://github.com/${{ env.UPSTREAM_REPO }}.git" \
+              | grep -oE 'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+' \
+              | sed 's|refs/tags/||' \
+              | sort -V | tail -1)
+            TAG="${LATEST:-v0.1.9}"
+            echo "upstream_tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "✓ Auto-detected: $TAG"
+          fi
+
+  # ═══════════════════════════════════════════════════════════════════
   # CUSTOM BUN RUNTIME (v2+AVX)
   # Builds Bun from source targeting x86_64-v2 with AVX (no AVX2).
-  # Uses --baseline to pull the no-AVX2 WebKit prebuilt, but patches
-  # the compiler flags from nehalem → x86-64-v2+AVX-mno-AVX2 so Bun's
-  # own C++/Rust code uses AVX while remaining compatible with
-  # Ivy-Bridge+ CPUs that lack AVX2.
+  # Uses --baseline to pull no-AVX2 WebKit prebuilt, but patches
+  # compiler flags nehalem → x86-64-v2+AVX-mno-AVX2 so Bun's C++ code
+  # uses AVX while remaining compatible with Ivy-Bridge+ CPUs.
   # ═══════════════════════════════════════════════════════════════════
   build-bun-custom:
     name: '🛠 Custom Bun (v2+AVX)'
@@ -49,8 +87,8 @@ jobs:
         run: |
           wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21 all
           sudo apt-get install -y -qq clang-21 lld-21 llvm-21-dev 2>&1 | tail -3
-          echo "CC=clang-21" >> $GITHUB_ENV
-          echo "CXX=clang++-21" >> $GITHUB_ENV
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
 
       - if: steps.cache-bun.outputs.cache-hit != 'true'
         name: Bootstrap Bun (official binary)
@@ -62,8 +100,6 @@ jobs:
         working-directory: bun-source
         name: Apply CPU target patches
         run: |
-          # Patch: C/C++ march — nehalem → x86-64-v2 + AVX (no AVX2)
-          # Bun v1.3.14 doesn't have Rust build system yet, only C/C++ flags matter
           sed -i \
             's/-march=nehalem/-march=x86-64-v2 -mavx -mno-avx2/g' \
             scripts/build/flags.ts
@@ -87,7 +123,7 @@ jobs:
           mkdir -p /opt/bun-custom
           cp bun-source/build/release/bun /opt/bun-custom/
           chmod 755 /opt/bun-custom/bun
-          echo "Size: $(du -h /opt/bun-custom/bun | cut -f1)"
+          echo "✓ Size: $(du -h /opt/bun-custom/bun | cut -f1)"
 
       - name: Upload custom bun artifact
         uses: actions/upload-artifact@v4
@@ -97,30 +133,19 @@ jobs:
           retention-days: 7
 
   # ═══════════════════════════════════════════════════════════════════
-  # BUILD v1 — official Bun baseline (Nehalem)
-  # Runs immediately, no dependency on custom bun.
+  # BUILD v1 — official Bun (Nehalem baseline)
   # ═══════════════════════════════════════════════════════════════════
   build-v1:
     name: '📦 x86-64-v1 (baseline, no AVX)'
+    needs: [resolve-version]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve upstream version
-        id: version
-        run: |
-          TAG="${{ github.ref_name }}"
-          [[ "$TAG" == v* ]] || TAG="v0.1.9"
-          if ! git ls-remote --tags https://github.com/${{ env.UPSTREAM_REPO }}.git \
-            "refs/tags/${TAG}" | grep -q .; then
-            echo "Tag $TAG not found upstream → fallback v0.1.9"; TAG="v0.1.9"
-          fi
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.UPSTREAM_REPO }}
-          ref: ${{ steps.version.outputs.tag }}
+          ref: ${{ needs.resolve-version.outputs.upstream_tag }}
           path: upstream
           fetch-depth: 1
 
@@ -142,7 +167,7 @@ jobs:
       - name: Package
         run: |
           BIN="upstream/packages/opencode/dist/mimocode-linux-x64-baseline/bin/mimo"
-          [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
+          [ -f "$BIN" ] || { echo "❌ not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
           PKG="mimocode-x86-64-v1-linux-gnu"
           mkdir -p "dist/$PKG/usr/bin"
           cp "$BIN" "dist/$PKG/usr/bin/mimo"
@@ -158,30 +183,18 @@ jobs:
 
   # ═══════════════════════════════════════════════════════════════════
   # BUILD v2+AVX — custom Bun runtime (x86-64-v2 + AVX)
-  # Waits for build-bun-custom to produce the custom binary.
   # ═══════════════════════════════════════════════════════════════════
   build-v2:
     name: '📦 x86-64-v2+AVX (custom Bun)'
-    needs: [build-bun-custom]
+    needs: [build-bun-custom, resolve-version]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve upstream version
-        id: version
-        run: |
-          TAG="${{ github.ref_name }}"
-          [[ "$TAG" == v* ]] || TAG="v0.1.9"
-          if ! git ls-remote --tags https://github.com/${{ env.UPSTREAM_REPO }}.git \
-            "refs/tags/${TAG}" | grep -q .; then
-            echo "Tag $TAG not found upstream → fallback v0.1.9"; TAG="v0.1.9"
-          fi
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.UPSTREAM_REPO }}
-          ref: ${{ steps.version.outputs.tag }}
+          ref: ${{ needs.resolve-version.outputs.upstream_tag }}
           path: upstream
           fetch-depth: 1
 
@@ -194,7 +207,7 @@ jobs:
       - name: Set up custom bun in PATH
         run: |
           chmod +x /opt/bun-custom/bun
-          echo "/opt/bun-custom" >> $GITHUB_PATH
+          echo "/opt/bun-custom" >> "$GITHUB_PATH"
           echo "Custom bun: $(bun --version)"
 
       - working-directory: upstream
@@ -210,7 +223,7 @@ jobs:
       - name: Package
         run: |
           BIN="upstream/packages/opencode/dist/mimocode-linux-x64/bin/mimo"
-          [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
+          [ -f "$BIN" ] || { echo "❌ not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
           PKG="mimocode-x86-64-v2-linux-gnu"
           mkdir -p "dist/$PKG/usr/bin"
           cp "$BIN" "dist/$PKG/usr/bin/mimo"
@@ -225,15 +238,33 @@ jobs:
           retention-days: 90
 
   # ═══════════════════════════════════════════════════════════════════
-  # RELEASE — publish GitHub Release with both artifacts
+  # RELEASE — auto-create tag + GitHub Release with artifacts
+  # Tag format: v<upstream>-<build-commit-sha> (e.g., v0.1.9-a1b2c3d4)
   # ═══════════════════════════════════════════════════════════════════
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-v1, build-v2]
+    name: '🚀 Release'
+    needs: [build-v1, build-v2, resolve-version]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Create release tag
+        id: tag
+        run: |
+          VERSION="${{ needs.resolve-version.outputs.upstream_tag }}"
+          SHORT_SHA="${GITHUB_SHA:0:8}"
+          TAG="${VERSION}-${SHORT_SHA}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "MiMo-Code build ${TAG}"
+          git push origin "$TAG"
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "✓ Released: $TAG"
+
       - uses: actions/download-artifact@v4
 
       - name: Prepare assets
@@ -244,14 +275,15 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.tag.outputs.tag }}
           files: assets/*
           generate_release_notes: true
-          name: MiMo-Code ${{ github.ref_name }} (x86-64-v1/v2)
+          name: MiMo-Code ${{ steps.tag.outputs.tag }}
           body: |
-            Pre-built binaries of [MiMo-Code](https://github.com/${{ env.UPSTREAM_REPO }}) ${{ github.ref_name }}
+            Pre-built binaries of [MiMo-Code](https://github.com/${{ env.UPSTREAM_REPO }}) ${{ needs.resolve-version.outputs.upstream_tag }}
             for legacy x86_64 CPU compatibility.
 
             | Variant | Runtime | Compatible CPUs |
             |---------|---------|----------------|
             | `x86-64-v1` | Official Bun baseline (Nehalem) | All x86-64 |
-            | `x86-64-v2+AVX` | **Custom-built Bun** (x86-64-v2+AVX) | Ivy Bridge+ / Bulldozer+ with AVX |
+            | `x86-64-v2+AVX` | Custom-built Bun (x86-64-v2+AVX) | Ivy Bridge+ / Bulldozer+ with AVX |

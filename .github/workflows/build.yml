@@ -5,165 +5,273 @@ on:
     branches: [master]
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      build_v1:
-        description: 'Build x86_64-v1 (baseline, no AVX)'
-        type: boolean
-        default: true
-      build_v2:
-        description: 'Build x86_64-v2+AVX (up to AVX2)'
-        type: boolean
-        default: true
 
 env:
   UPSTREAM_REPO: XiaomiMiMo/MiMo-Code
 
 jobs:
-  build:
-    name: ${{ matrix.label }}
+  # ═══════════════════════════════════════════════════════════════════
+  # CUSTOM BUN RUNTIME (v2+AVX)
+  # Builds Bun from source targeting x86_64-v2 with AVX (no AVX2).
+  # Uses --baseline to pull the no-AVX2 WebKit prebuilt, but patches
+  # the compiler flags from nehalem → x86-64-v2+AVX-mno-AVX2 so Bun's
+  # own C++/Rust code uses AVX while remaining compatible with
+  # Ivy-Bridge+ CPUs that lack AVX2.
+  # ═══════════════════════════════════════════════════════════════════
+  build-bun-custom:
+    name: '🛠 Custom Bun (v2+AVX)'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: 'x86-64-v1 (baseline)'
-            outfile_suffix: x86-64-v1-linux-gnu
-            baseline_flag: '--baseline'
-            upstream_asset_tag: baseline
-          - label: 'x86-64-v2+AVX'
-            outfile_suffix: x86-64-v2-linux-gnu
-            baseline_flag: ''
-            upstream_asset_tag: ''
-
     steps:
-      - name: Checkout self (for workflow)
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: oven-sh/bun
+          ref: bun-v1.3.14
+          path: bun-source
+          fetch-depth: 1
+
+      - id: cache-bun
+        name: Cache bun binary
+        uses: actions/cache@v4
+        with:
+          path: /opt/bun-custom/bun
+          key: bun-custom-v1.3.14-v2-avx-v4
+
+      - if: steps.cache-bun.outputs.cache-hit != 'true'
+        name: Install system build deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential cmake ninja-build golang \
+            libtool pkg-config ruby-full ccache 2>&1 | tail -3
+
+      - if: steps.cache-bun.outputs.cache-hit != 'true'
+        name: Install LLVM 21
+        run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21 all
+          sudo apt-get install -y -qq clang-21 lld-21 llvm-21-dev 2>&1 | tail -3
+          echo "CC=clang-21" >> $GITHUB_ENV
+          echo "CXX=clang++-21" >> $GITHUB_ENV
+
+      - if: steps.cache-bun.outputs.cache-hit != 'true'
+        name: Install Rust nightly (pinned by Bun)
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - if: steps.cache-bun.outputs.cache-hit != 'true'
+        name: Bootstrap Bun (official binary)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - if: steps.cache-bun.outputs.cache-hit != 'true'
+        working-directory: bun-source
+        name: Apply CPU target patches
+        run: |
+          # Patch 1: C/C++ march — nehalem → x86-64-v2 + AVX (no AVX2)
+          sed -i \
+            's/-march=nehalem/-march=x86-64-v2 -mavx -mno-avx2/g' \
+            scripts/build/flags.ts
+          echo "✓ flags.ts: nehalem → x86-64-v2+AVX"
+
+          # Patch 2: Rust target-cpu
+          sed -i 's/?"nehalem"/?"x86-64-v2"/' scripts/build/rust.ts
+
+          # Patch 3: Add +avx Rust feature for baseline x64
+          node -e '
+          const fs=require("fs");
+          let c=fs.readFileSync("scripts/build/rust.ts","utf8");
+          const L="rustflags.push(`-Ctarget-cpu=${cpuTarget}`);";
+          const I="\n  // [custom] v2+AVX: add AVX (but not AVX2)\n"+
+            "  if (cfg.x64 && cfg.baseline) rustflags.push(\"-Ctarget-feature=+avx\");";
+          c=c.replace(L,L+I);
+          fs.writeFileSync("scripts/build/rust.ts",c);
+          '
+          echo "✓ rust.ts: target-cpu=x86-64-v2 +avx"
+
+      - if: steps.cache-bun.outputs.cache-hit != 'true'
+        working-directory: bun-source
+        name: Build Bun release (baseline WebKit + patched march)
+        run: |
+          bun scripts/build.ts --profile=release --baseline=on --lto=on 2>&1
+          if [ ! -f build/release/bun ]; then
+            echo "❌ Build failed — no binary"
+            ls -la build/release/ 2>/dev/null || true
+            exit 1
+          fi
+          echo "✓ $(file build/release/bun)"
+
+      - if: steps.cache-bun.outputs.cache-hit != 'true'
+        name: Install to cache path
+        run: |
+          mkdir -p /opt/bun-custom
+          cp bun-source/build/release/bun /opt/bun-custom/
+          chmod 755 /opt/bun-custom/bun
+          echo "Size: $(du -h /opt/bun-custom/bun | cut -f1)"
+
+      - name: Upload custom bun artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bun-custom
+          path: /opt/bun-custom/bun
+          retention-days: 7
+
+  # ═══════════════════════════════════════════════════════════════════
+  # BUILD v1 — official Bun baseline (Nehalem)
+  # Runs immediately, no dependency on custom bun.
+  # ═══════════════════════════════════════════════════════════════════
+  build-v1:
+    name: '📦 x86-64-v1 (baseline, no AVX)'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Resolve upstream version
         id: version
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG="${{ github.ref_name }}"
-          else
-            TAG="v0.1.9"
-          fi
-          # Verify tag exists upstream; fallback to latest if not
-          if git ls-remote --tags https://github.com/${{ env.UPSTREAM_REPO }}.git "refs/tags/${TAG}" | grep -q .; then
-            echo "Found upstream tag: $TAG"
-          else
-            echo "Warning: tag $TAG not found upstream, using v0.1.9"
-            TAG="v0.1.9"
+          TAG="${{ github.ref_name }}"
+          [[ "$TAG" == v* ]] || TAG="v0.1.9"
+          if ! git ls-remote --tags https://github.com/${{ env.UPSTREAM_REPO }}.git \
+            "refs/tags/${TAG}" | grep -q .; then
+            echo "Tag $TAG not found upstream → fallback v0.1.9"; TAG="v0.1.9"
           fi
           echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "Building upstream ${{ env.UPSTREAM_REPO }} @ $TAG"
 
-      - name: Checkout upstream MiMo-Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           repository: ${{ env.UPSTREAM_REPO }}
           ref: ${{ steps.version.outputs.tag }}
           path: upstream
           fetch-depth: 1
 
-      - name: Show runner CPU
-        run: cat /proc/cpuinfo | grep "model name" | head -1
-
-      - name: Install Bun
+      - name: Install Bun (official 1.3.14)
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
 
-      - name: Install upstream dependencies
-        working-directory: upstream
-        run: |
-          # Don't use --frozen-lockfile; older tags' lockfiles may have drifted
-          bun install 2>&1
+      - working-directory: upstream
+        name: Install deps
+        run: bun install 2>&1
 
-      - name: Build upstream ${{ matrix.label }}
-        working-directory: upstream/packages/opencode
+      - working-directory: upstream/packages/opencode
+        name: Build (--baseline)
         env:
           GH_REPO: ${{ env.UPSTREAM_REPO }}
-        run: |
-          echo "Running: bun run build ${{ matrix.baseline_flag }}"
-          bun run build ${{ matrix.baseline_flag }}
+        run: bun run build --single --baseline
 
-      - name: Verify binary
+      - name: Package
         run: |
-          echo "--- Available binaries ---"
-          find upstream/packages/opencode/dist -name "mimo" -type f -exec file {} \; | head -5
-          echo "--- Size ---"
-          find upstream/packages/opencode/dist -name "mimo" -type f -exec ls -lh {} \; | head -5
+          BIN="upstream/packages/opencode/dist/mimocode-linux-x64-baseline/bin/mimo"
+          [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
+          PKG="mimocode-x86-64-v1-linux-gnu"
+          mkdir -p "$PKG/usr/bin"
+          cp "$BIN" "$PKG/usr/bin/mimocode"
+          chmod 755 "$PKG/usr/bin/mimocode"
+          tar -czf "dist/${PKG}.tar.gz" "$PKG/"
+          echo "✓ $(du -h dist/${PKG}.tar.gz | cut -f1)"
 
-      - name: Package binary
-        run: |
-          mkdir -p dist
-          # Pick the right variant: baseline for v1, default for v2
-          UPSTREAM_ASSET_TAG="${{ matrix.upstream_asset_tag }}"
-          if [ -n "$UPSTREAM_ASSET_TAG" ]; then
-            # e.g. mimocode-linux-x64-baseline/bin/mimo
-            MIMO_DIR="mimocode-linux-x64-${UPSTREAM_ASSET_TAG}"
-          else
-            MIMO_DIR="mimocode-linux-x64"
-          fi
-          MIMO="upstream/packages/opencode/dist/${MIMO_DIR}/bin/mimo"
-          if [ ! -f "$MIMO" ]; then
-            echo "ERROR: binary not found at $MIMO"
-            ls -la upstream/packages/opencode/dist/ | head -20
-            exit 1
-          fi
-          echo "Using: $MIMO ($(du -h "$MIMO" | cut -f1))"
-          # Copy to package structure
-          PKGDIR="mimocode-${{ matrix.outfile_suffix }}"
-          mkdir -p "$PKGDIR/usr/bin"
-          cp "$MIMO" "$PKGDIR/usr/bin/mimocode"
-          chmod 755 "$PKGDIR/usr/bin/mimocode"
-          # Package
-          tar -czf "dist/$PKGDIR.tar.gz" "$PKGDIR/"
-          ls -lh "dist/$PKGDIR.tar.gz"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: mimocode-${{ matrix.outfile_suffix }}
-          path: dist/mimocode-${{ matrix.outfile_suffix }}.tar.gz
+          name: mimocode-x86-64-v1-linux-gnu
+          path: dist/mimocode-x86-64-v1-linux-gnu.tar.gz
           retention-days: 90
 
+  # ═══════════════════════════════════════════════════════════════════
+  # BUILD v2+AVX — custom Bun runtime (x86-64-v2 + AVX)
+  # Waits for build-bun-custom to produce the custom binary.
+  # ═══════════════════════════════════════════════════════════════════
+  build-v2:
+    name: '📦 x86-64-v2+AVX (custom Bun)'
+    needs: [build-bun-custom]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve upstream version
+        id: version
+        run: |
+          TAG="${{ github.ref_name }}"
+          [[ "$TAG" == v* ]] || TAG="v0.1.9"
+          if ! git ls-remote --tags https://github.com/${{ env.UPSTREAM_REPO }}.git \
+            "refs/tags/${TAG}" | grep -q .; then
+            echo "Tag $TAG not found upstream → fallback v0.1.9"; TAG="v0.1.9"
+          fi
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ steps.version.outputs.tag }}
+          path: upstream
+          fetch-depth: 1
+
+      - name: Download custom bun
+        uses: actions/download-artifact@v4
+        with:
+          name: bun-custom
+          path: /opt/bun-custom
+
+      - name: Set up custom bun in PATH
+        run: |
+          chmod +x /opt/bun-custom/bun
+          echo "/opt/bun-custom" >> $GITHUB_PATH
+          echo "Custom bun: $(bun --version)"
+
+      - working-directory: upstream
+        name: Install deps
+        run: bun install 2>&1
+
+      - working-directory: upstream/packages/opencode
+        name: Build (native — uses custom bun runtime)
+        env:
+          GH_REPO: ${{ env.UPSTREAM_REPO }}
+        run: bun run build --single
+
+      - name: Package
+        run: |
+          BIN="upstream/packages/opencode/dist/mimocode-linux-x64/bin/mimo"
+          [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
+          PKG="mimocode-x86-64-v2-linux-gnu"
+          mkdir -p "$PKG/usr/bin"
+          cp "$BIN" "$PKG/usr/bin/mimocode"
+          chmod 755 "$PKG/usr/bin/mimocode"
+          tar -czf "dist/${PKG}.tar.gz" "$PKG/"
+          echo "✓ $(du -h dist/${PKG}.tar.gz | cut -f1)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mimocode-x86-64-v2-linux-gnu
+          path: dist/mimocode-x86-64-v2-linux-gnu.tar.gz
+          retention-days: 90
+
+  # ═══════════════════════════════════════════════════════════════════
+  # RELEASE — publish GitHub Release with both artifacts
+  # ═══════════════════════════════════════════════════════════════════
   release:
-    name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build]
+    needs: [build-v1, build-v2]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
 
-      - name: Prepare release assets
+      - name: Prepare assets
         run: |
-          mkdir -p release-assets
-          for dir in mimocode-*/; do
-            archive="${dir%/}.tar.gz"
-            if [ -f "$dir/$archive" ]; then
-              cp "$dir/$archive" release-assets/
-            fi
-          done
-          # Also find in subdirectories
-          find . -name "*.tar.gz" -not -path "./release-assets/*" -exec cp {} release-assets/ \;
-          ls -lh release-assets/
+          mkdir -p assets
+          find . -name "*.tar.gz" ! -path "./assets/*" -exec cp {} assets/ \;
+          ls -lh assets/
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v2
         with:
-          files: release-assets/*
+          files: assets/*
           generate_release_notes: true
           name: MiMo-Code ${{ github.ref_name }} (x86-64-v1/v2)
           body: |
             Pre-built binaries of [MiMo-Code](https://github.com/${{ env.UPSTREAM_REPO }}) ${{ github.ref_name }}
             for legacy x86_64 CPU compatibility.
 
-            | Variant | GCC march | Compatibility |
-            |---------|-----------|--------------|
-            | x86-64-v1 (baseline) | `x86-64` | All x86-64 CPUs (CMOV, SSE2) |
-            | x86-64-v2+AVX | `x86-64-v2` + AVX | CPUs with SSE4.2+ / Intel Nehalem+ / AMD Bulldozer+ |
+            | Variant | Runtime | Compatible CPUs |
+            |---------|---------|----------------|
+            | `x86-64-v1` | Official Bun baseline (Nehalem) | All x86-64 |
+            | `x86-64-v2+AVX` | **Custom-built Bun** (x86-64-v2+AVX) | Ivy Bridge+ / Bulldozer+ with AVX |

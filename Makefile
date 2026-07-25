@@ -185,7 +185,7 @@ $(BUN_CUSTOM): $(BUN_SOURCE)/scripts/build/flags.ts ensure-bun
 	@echo ""
 	# Build Bun from source with baseline WebKit + patched march
 	cd $(BUN_SOURCE) && \
-		bun scripts/build.ts --profile=release --baseline=on --lto=on 2>&1
+		bun scripts/build.ts --profile=release --baseline=on 2>&1
 	@if [ ! -f "$(BUN_SOURCE)/build/release/bun" ]; then \
 		echo "❌ Build failed — no binary"; \
 		exit 1; \

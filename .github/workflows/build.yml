@@ -73,7 +73,7 @@ jobs:
         working-directory: bun-source
         name: Build Bun release (baseline WebKit + patched march)
         run: |
-          bun scripts/build.ts --profile=release --baseline=on --lto=on 2>&1
+          bun scripts/build.ts --profile=release --baseline=on 2>&1
           if [ ! -f build/release/bun ]; then
             echo "❌ Build failed — no binary"
             ls -la build/release/ 2>/dev/null || true

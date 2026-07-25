@@ -2,10 +2,10 @@ name: x86_64-v1/v2 Build
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
     inputs:
       build_v1:
@@ -35,9 +35,7 @@ jobs:
             march: x86-64-v2
             cflags: '-march=x86-64-v2 -mtune=generic -mavx'
             label: 'x86-64-v2+AVX'
-        exclude:
-          - ${{ !inputs.build_v1 && inputs.build_v1 != '' && matrix.arch == 'x86-64-v1' }}
-          - ${{ !inputs.build_v2 && inputs.build_v2 != '' && matrix.arch == 'x86-64-v2' }}
+
 
     steps:
       - name: Checkout
@@ -74,6 +72,10 @@ jobs:
           gcc ${{ matrix.cflags }} -E -dM - </dev/null | grep -E "(__x86_64__|__tune__|__AVX__|__corei7|__k8|__k10|__znver)" | head -20
 
       - name: Build
+        if: >-
+          !(github.event_name == 'workflow_dispatch' &&
+            ((matrix.arch == 'x86-64-v1' && !inputs.build_v1) ||
+             (matrix.arch == 'x86-64-v2' && !inputs.build_v2)))
         run: |
           mkdir -p build-${{ matrix.arch }}
           if [ -f Makefile ] || [ -f makefile ]; then

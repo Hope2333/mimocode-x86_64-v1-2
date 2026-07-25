@@ -53,12 +53,6 @@ jobs:
           echo "CXX=clang++-21" >> $GITHUB_ENV
 
       - if: steps.cache-bun.outputs.cache-hit != 'true'
-        name: Install Rust nightly (pinned by Bun)
-        uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: rust-src
-
-      - if: steps.cache-bun.outputs.cache-hit != 'true'
         name: Bootstrap Bun (official binary)
         uses: oven-sh/setup-bun@v2
         with:
@@ -68,26 +62,12 @@ jobs:
         working-directory: bun-source
         name: Apply CPU target patches
         run: |
-          # Patch 1: C/C++ march — nehalem → x86-64-v2 + AVX (no AVX2)
+          # Patch: C/C++ march — nehalem → x86-64-v2 + AVX (no AVX2)
+          # Bun v1.3.14 doesn't have Rust build system yet, only C/C++ flags matter
           sed -i \
             's/-march=nehalem/-march=x86-64-v2 -mavx -mno-avx2/g' \
             scripts/build/flags.ts
           echo "✓ flags.ts: nehalem → x86-64-v2+AVX"
-
-          # Patch 2: Rust target-cpu
-          sed -i 's/?"nehalem"/?"x86-64-v2"/' scripts/build/rust.ts
-
-          # Patch 3: Add +avx Rust feature for baseline x64
-          node -e '
-          const fs=require("fs");
-          let c=fs.readFileSync("scripts/build/rust.ts","utf8");
-          const L="rustflags.push(`-Ctarget-cpu=${cpuTarget}`);";
-          const I="\n  // [custom] v2+AVX: add AVX (but not AVX2)\n"+
-            "  if (cfg.x64 && cfg.baseline) rustflags.push(\"-Ctarget-feature=+avx\");";
-          c=c.replace(L,L+I);
-          fs.writeFileSync("scripts/build/rust.ts",c);
-          '
-          echo "✓ rust.ts: target-cpu=x86-64-v2 +avx"
 
       - if: steps.cache-bun.outputs.cache-hit != 'true'
         working-directory: bun-source

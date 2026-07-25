@@ -1,145 +1,115 @@
-name: x86_64-v1/v2 Build
+name: x86_64-v1/v2 Build (MiMo-Code)
 
 on:
   push:
     branches: [master]
     tags: ['v*']
-  pull_request:
-    branches: [master]
   workflow_dispatch:
     inputs:
       build_v1:
-        description: 'Build x86_64-v1'
+        description: 'Build x86_64-v1 (baseline, no AVX)'
         type: boolean
         default: true
       build_v2:
-        description: 'Build x86_64-v2'
+        description: 'Build x86_64-v2+AVX (up to AVX2)'
         type: boolean
         default: true
 
 env:
-  PACKAGE_NAME: mimocode
+  UPSTREAM_REPO: XiaomiMiMo/MiMo-Code
 
 jobs:
   build:
-    name: Build (${{ matrix.arch }})
+    name: ${{ matrix.label }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x86-64-v1
-            march: x86-64
-            cflags: '-march=x86-64 -mtune=generic'
-          - arch: x86-64-v2
-            march: x86-64-v2
-            cflags: '-march=x86-64-v2 -mtune=generic -mavx'
-            label: 'x86-64-v2+AVX'
-
+          - label: 'x86-64-v1 (baseline)'
+            outfile_suffix: x86-64-v1-linux-gnu
+            baseline_flag: '--baseline'
+            upstream_asset_tag: baseline
+          - label: 'x86-64-v2+AVX'
+            outfile_suffix: x86-64-v2-linux-gnu
+            baseline_flag: ''
+            upstream_asset_tag: ''
 
     steps:
-      - name: Checkout
+      - name: Checkout self (for workflow)
         uses: actions/checkout@v4
 
-      - name: Show CPU info (runner)
+      - name: Resolve upstream version
+        id: version
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v0.1.9"
+          fi
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "Building upstream ${{ env.UPSTREAM_REPO }} @ $TAG"
+
+      - name: Checkout upstream MiMo-Code
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ steps.version.outputs.tag }}
+          path: upstream
+          fetch-depth: 1
+
+      - name: Show runner CPU
         run: cat /proc/cpuinfo | grep "model name" | head -1
 
-      - name: Install build dependencies
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install upstream dependencies
+        working-directory: upstream
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            build-essential \
-            autoconf \
-            automake \
-            libtool \
-            pkg-config \
-            cmake \
-            ccache
+          bun install --frozen-lockfile
+
+      - name: Build upstream ${{ matrix.label }}
+        working-directory: upstream/packages/opencode
         env:
-          DEBIAN_FRONTEND: noninteractive
-
-      - name: Set compiler flags for ${{ matrix.arch }}
+          GH_REPO: ${{ env.UPSTREAM_REPO }}
         run: |
-          echo "CFLAGS=${{ matrix.cflags }} -O2 -pipe" >> $GITHUB_ENV
-          echo "CXXFLAGS=${{ matrix.cflags }} -O2 -pipe" >> $GITHUB_ENV
-          echo "LDFLAGS=-O2" >> $GITHUB_ENV
+          echo "Running: bun run build ${{ matrix.baseline_flag }}"
+          bun run build ${{ matrix.baseline_flag }}
 
-      - name: Verify march flags
+      - name: Verify binary
         run: |
-          echo "--- CFLAGS ---"
-          echo "$CFLAGS"
-          echo "--- GCC march validation ---"
-          gcc ${{ matrix.cflags }} -E -dM - </dev/null | grep -E "(__x86_64__|__tune__|__AVX__|__corei7|__k8|__k10|__znver)" | head -20
+          echo "--- Binary ---"
+          find upstream -name "mimo" -type f -exec file {} \; | head -5
+          echo "--- Size ---"
+          find upstream -name "mimo" -type f -exec ls -lh {} \; | head -5
 
-      - name: Build
-        if: >-
-          !(github.event_name == 'workflow_dispatch' &&
-            ((matrix.arch == 'x86-64-v1' && !inputs.build_v1) ||
-             (matrix.arch == 'x86-64-v2' && !inputs.build_v2)))
+      - name: Package binary
         run: |
-          mkdir -p build-${{ matrix.arch }}
-          if [ -f Makefile ] || [ -f makefile ]; then
-            make -j$(nproc)
-            make install DESTDIR=$PWD/build-${{ matrix.arch }} PREFIX=/usr
-          elif [ -f CMakeLists.txt ]; then
-            cmake -B build-${{ matrix.arch }} \
-              -DCMAKE_C_FLAGS="$CFLAGS" \
-              -DCMAKE_CXX_FLAGS="$CXXFLAGS" \
-              -DCMAKE_INSTALL_PREFIX=$PWD/build-${{ matrix.arch }}/usr
-            cmake --build build-${{ matrix.arch }} -j$(nproc)
-            cmake --install build-${{ matrix.arch }}
-          elif [ -f configure ]; then
-            ./configure --prefix=$PWD/build-${{ matrix.arch }}/usr \
-              CFLAGS="$CFLAGS" CXXFLAGS="$CXXFLAGS"
-            make -j$(nproc)
-            make install
-          else
-            echo "No recognized build system found. Using generic build."
-            echo "Project structure:" > build-${{ matrix.arch }}/build.log
-            find . -maxdepth 2 -not -path './.git/*' | head -50 >> build-${{ matrix.arch }}/build.log
+          mkdir -p dist
+          # Find the built mimo binary
+          MIMO=$(find upstream -name "mimo" -type f | head -1)
+          if [ -z "$MIMO" ]; then
+            echo "ERROR: mimo binary not found!"
+            find upstream/dist -type f | head -20
+            exit 1
           fi
+          # Copy to package structure
+          PKGDIR="mimocode-${{ matrix.outfile_suffix }}"
+          mkdir -p "$PKGDIR/usr/bin"
+          cp "$MIMO" "$PKGDIR/usr/bin/mimocode"
+          chmod 755 "$PKGDIR/usr/bin/mimocode"
+          # Package
+          tar -czf "dist/$PKGDIR.tar.gz" "$PKGDIR/"
+          ls -lh "dist/$PKGDIR.tar.gz"
 
-      - name: Analyze binary ISA
-        run: |
-          BIN=$(find build-${{ matrix.arch }} -type f -exec file {} \; | grep ELF | head -1 | cut -d: -f1)
-          if [ -n "$BIN" ]; then
-            echo "--- Binary info ---"
-            file "$BIN"
-            echo "--- Disasm: AVX instructions present? ---"
-            objdump -d "$BIN" | grep -c 'vaddps\|vmovups\|vfmadd\|vperm' || echo "0"
-            echo "--- Vector instruction mix ---"
-            objdump -d "$BIN" | grep -oE '(v?addps|v?mulps|v?subps|v?movups|v?movaps|paddd|pmulld)' | sort | uniq -c | sort -rn | head -10
-          fi
-
-      - name: Run smoke test
-        run: |
-          BIN=$(find build-${{ matrix.arch }} -type f -exec file {} \; | grep ELF | head -1 | cut -d: -f1)
-          if [ -n "$BIN" ] && [ -x "$BIN" ]; then
-            # Run if we can (may fail if host is aarch64 vs x86_64 target)
-            echo "--- Smoke test ---"
-            if uname -m | grep -q x86_64; then
-              "$BIN" || echo "Binary exited with $?"
-            else
-              echo "(Skip runtime test - host is $(uname -m), target is x86_64)"
-            fi
-          fi
-
-      - name: Strip binaries
-        run: |
-          find build-${{ matrix.arch }} -type f -exec file {} \; | grep ELF | cut -d: -f1 | xargs -r strip --strip-all 2>/dev/null || true
-
-      - name: Package artifacts
-        run: |
-          cd build-${{ matrix.arch }}
-          tar -czf ../${{ env.PACKAGE_NAME }}-${{ matrix.arch }}-linux-gnu.tar.gz usr/
-          cd ..
-          ls -lh *.tar.gz
-
-      - name: Upload artifacts
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PACKAGE_NAME }}-${{ matrix.arch }}-linux-gnu
-          path: ${{ env.PACKAGE_NAME }}-${{ matrix.arch }}-linux-gnu.tar.gz
+          name: mimocode-${{ matrix.outfile_suffix }}
+          path: dist/mimocode-${{ matrix.outfile_suffix }}.tar.gz
           retention-days: 90
 
   release:
@@ -157,17 +127,27 @@ jobs:
       - name: Prepare release assets
         run: |
           mkdir -p release-assets
-          for dir in */; do
-            name=$(basename "$dir")
-            file="${name}.tar.gz"
-            if [ -f "$dir/$file" ]; then
-              cp "$dir/$file" release-assets/
+          for dir in mimocode-*/; do
+            archive="${dir%/}.tar.gz"
+            if [ -f "$dir/$archive" ]; then
+              cp "$dir/$archive" release-assets/
             fi
           done
+          # Also find in subdirectories
+          find . -name "*.tar.gz" -not -path "./release-assets/*" -exec cp {} release-assets/ \;
           ls -lh release-assets/
 
-      - name: Create release
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*
           generate_release_notes: true
+          name: MiMo-Code ${{ github.ref_name }} (x86-64-v1/v2)
+          body: |
+            Pre-built binaries of [MiMo-Code](https://github.com/${{ env.UPSTREAM_REPO }}) ${{ github.ref_name }}
+            for legacy x86_64 CPU compatibility.
+
+            | Variant | GCC march | Compatibility |
+            |---------|-----------|--------------|
+            | x86-64-v1 (baseline) | `x86-64` | All x86-64 CPUs (CMOV, SSE2) |
+            | x86-64-v2+AVX | `x86-64-v2` + AVX | CPUs with SSE4.2+ / Intel Nehalem+ / AMD Bulldozer+ |

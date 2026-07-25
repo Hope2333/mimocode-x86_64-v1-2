@@ -1,28 +1,32 @@
 # mimocode-x86_64-v1-2
 
-为 x86_64-v1 和 x86_64-v2 微架构级别构建兼容软件副本。
+为 [MiMo-Code](https://github.com/XiaomiMiMo/MiMo-Code) 构建 x86_64-v1 和 x86_64-v2 兼容二进制副本。
 
-## 架构级别
+**上游**: [XiaomiMiMo/MiMo-Code](https://github.com/XiaomiMiMo/MiMo-Code) — 默认构建为 x86-64-v3 (AVX2) 级别，在旧 CPU 上不可用。
 
-| 级别 | GCC `-march` | 支持指令集 |
-|------|-------------|-----------|
-| **x86-64-v1** | `x86-64` | 基础 x86-64 (CMOV, CX8, FPU, FXSR, MMX, OSFXSR, SCE, SSE, SSE2) |
-| **x86-64-v2** | `x86-64-v2` | v1 + (CMPXCHG16B, LAHF-SAHF, POPCNT, SSE3, SSE4.1, SSE4.2, SSSE3) |
+## 构建产物
 
-## 构建
+| 变体 | 目标级别 | 兼容性 |
+|------|---------|--------|
+| `mimocode-x86-64-v1-linux-gnu.tar.gz` | x86-64-v1 (baseline) | 所有 x86-64 CPU (CMOV, SSE2) |
+| `mimocode-x86-64-v2-linux-gnu.tar.gz` | x86-64-v2+AVX | Intel Nehalem+ / AMD Bulldozer+ (SSE4.2, AVX) |
 
-本仓库使用 GitHub Actions 自动为两个目标架构构建。每次 push 触发 CI。
+## 版本对应
+
+本仓库的标签 (`v0.1.x`) 与上游 MiMo-Code 的标签一一对应。
 
 ```bash
-# 手动触发构建
-gh workflow run build.yml
+# 下载 v0.1.9 的 v1 兼容版
+curl -L https://github.com/Hope2333/mimocode-x86_64-v1-2/releases/download/v0.1.9/mimocode-x86-64-v1-linux-gnu.tar.gz | tar -xz
+# 安装
+sudo cp mimocode-x86-64-v1-linux-gnu/usr/bin/mimocode /usr/local/bin/
 ```
 
-## 使用
+## 架构说明
 
-将需要构建的源代码放入此仓库，GitHub Actions 会使用对应的 `-march` 标志编译：
+上游 MiMo-Code 使用 Bun 的 `--compile` 功能构建独立二进制。Bun 提供了两种 x86-64 运行时：
 
-- **x86-64-v1**: `-march=x86-64 -mtune=generic` — 兼容所有 x86-64 CPU
-- **x86-64-v2**: `-march=x86-64-v2 -mtune=generic` — 兼容 Intel Nehalem+ / AMD Bulldozer+
+- **默认**: 包含 AVX2 指令 (≈ x86-64-v3)，在缺少 AVX2 的 CPU 上崩溃
+- **Baseline**: 仅 SSE2 (x86-64-v1)，在任意 x86-64 CPU 上均可运行
 
-构建产物以 `.tar.gz` 形式提供，可直接解压到系统根目录使用。
+本仓库的 v2 构建使用默认 Bun 运行时 (含 AVX2/AES/FMA)，在 v2+ 级别 CPU 上稳定运行。

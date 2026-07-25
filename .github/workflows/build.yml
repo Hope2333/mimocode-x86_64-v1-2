@@ -76,7 +76,8 @@ jobs:
       - name: Install upstream dependencies
         working-directory: upstream
         run: |
-          bun install --frozen-lockfile
+          # Don't use --frozen-lockfile; older tags' lockfiles may have drifted
+          bun install 2>&1
 
       - name: Build upstream ${{ matrix.label }}
         working-directory: upstream/packages/opencode
@@ -88,21 +89,29 @@ jobs:
 
       - name: Verify binary
         run: |
-          echo "--- Binary ---"
-          find upstream -name "mimo" -type f -exec file {} \; | head -5
+          echo "--- Available binaries ---"
+          find upstream/packages/opencode/dist -name "mimo" -type f -exec file {} \; | head -5
           echo "--- Size ---"
-          find upstream -name "mimo" -type f -exec ls -lh {} \; | head -5
+          find upstream/packages/opencode/dist -name "mimo" -type f -exec ls -lh {} \; | head -5
 
       - name: Package binary
         run: |
           mkdir -p dist
-          # Find the built mimo binary
-          MIMO=$(find upstream -name "mimo" -type f | head -1)
-          if [ -z "$MIMO" ]; then
-            echo "ERROR: mimo binary not found!"
-            find upstream/dist -type f | head -20
+          # Pick the right variant: baseline for v1, default for v2
+          UPSTREAM_ASSET_TAG="${{ matrix.upstream_asset_tag }}"
+          if [ -n "$UPSTREAM_ASSET_TAG" ]; then
+            # e.g. mimocode-linux-x64-baseline/bin/mimo
+            MIMO_DIR="mimocode-linux-x64-${UPSTREAM_ASSET_TAG}"
+          else
+            MIMO_DIR="mimocode-linux-x64"
+          fi
+          MIMO="upstream/packages/opencode/dist/${MIMO_DIR}/bin/mimo"
+          if [ ! -f "$MIMO" ]; then
+            echo "ERROR: binary not found at $MIMO"
+            ls -la upstream/packages/opencode/dist/ | head -20
             exit 1
           fi
+          echo "Using: $MIMO ($(du -h "$MIMO" | cut -f1))"
           # Copy to package structure
           PKGDIR="mimocode-${{ matrix.outfile_suffix }}"
           mkdir -p "$PKGDIR/usr/bin"

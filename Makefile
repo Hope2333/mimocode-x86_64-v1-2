@@ -114,10 +114,10 @@ v1: deps
 	PKG="mimocode-x86-64-v1-linux-gnu"; \
 	mkdir -p "$(DIST_DIR)/$$PKG/usr/bin"; \
 	cp "$(UPSTREAM_DIR)/packages/opencode/dist/mimocode-linux-x64-baseline/bin/mimo" \
-		"$(DIST_DIR)/$$PKG/usr/bin/mimocode"; \
-	chmod 755 "$(DIST_DIR)/$$PKG/usr/bin/mimocode"; \
-	cd "$(DIST_DIR)" && tar -czf "$$PKG.tar.gz" "$$PKG/"; \
-	echo "✓ v1: $(DIST_DIR)/$$PKG.tar.gz ($$(du -h "$(DIST_DIR)/$$PKG.tar.gz" | cut -f1))"
+		"$(DIST_DIR)/$$PKG/usr/bin/mimo"; \
+	chmod 755 "$(DIST_DIR)/$$PKG/usr/bin/mimo"; \
+	cd "$(DIST_DIR)" && XZ_OPT=-9 tar -cJf "$$PKG.tar.xz" "$$PKG/"; \
+	echo "✓ v1: $(DIST_DIR)/$$PKG.tar.xz ($$(du -h "$(DIST_DIR)/$$PKG.tar.xz" | cut -f1))"
 
 # ── x86_64-v2+AVX: custom Bun runtime ──────────────────────────────
 #   This variant requires a pre-built custom Bun binary at BUN_CUSTOM.
@@ -134,10 +134,10 @@ v2: deps $(BUN_CUSTOM)
 	PKG="mimocode-x86-64-v2-linux-gnu"; \
 	mkdir -p "$(DIST_DIR)/$$PKG/usr/bin"; \
 	cp "$(UPSTREAM_DIR)/packages/opencode/dist/mimocode-linux-x64/bin/mimo" \
-		"$(DIST_DIR)/$$PKG/usr/bin/mimocode"; \
-	chmod 755 "$(DIST_DIR)/$$PKG/usr/bin/mimocode"; \
-	cd "$(DIST_DIR)" && tar -czf "$$PKG.tar.gz" "$$PKG/"; \
-	echo "✓ v2: $(DIST_DIR)/$$PKG.tar.gz ($$(du -h "$(DIST_DIR)/$$PKG.tar.gz" | cut -f1))"
+		"$(DIST_DIR)/$$PKG/usr/bin/mimo"; \
+	chmod 755 "$(DIST_DIR)/$$PKG/usr/bin/mimo"; \
+	cd "$(DIST_DIR)" && XZ_OPT=-9 tar -cJf "$$PKG.tar.xz" "$$PKG/"; \
+	echo "✓ v2: $(DIST_DIR)/$$PKG.tar.xz ($$(du -h "$(DIST_DIR)/$$PKG.tar.xz" | cut -f1))"
 
 # ── Native: detect CPU and build appropriate variant ───────────────
 native:
@@ -207,15 +207,15 @@ bun-custom: $(BUN_CUSTOM)
 
 install: all
 	@echo "Installing to /usr/local/bin ..."
-	@if [ -f "$(DIST_DIR)/mimocode-x86-64-v1-linux-gnu/usr/bin/mimocode" ]; then \
-		sudo cp "$(DIST_DIR)/mimocode-x86-64-v1-linux-gnu/usr/bin/mimocode" \
-			/usr/local/bin/mimocode-v1; \
-		echo "  /usr/local/bin/mimocode-v1"; \
+	@if [ -f "$(DIST_DIR)/mimocode-x86-64-v1-linux-gnu/usr/bin/mimo" ]; then \
+		sudo cp "$(DIST_DIR)/mimocode-x86-64-v1-linux-gnu/usr/bin/mimo" \
+			/usr/local/bin/mimo-v1; \
+		echo "  /usr/local/bin/mimo-v1"; \
 	fi
-	@if [ -f "$(DIST_DIR)/mimocode-x86-64-v2-linux-gnu/usr/bin/mimocode" ]; then \
-		sudo cp "$(DIST_DIR)/mimocode-x86-64-v2-linux-gnu/usr/bin/mimocode" \
-			/usr/local/bin/mimocode-v2; \
-		echo "  /usr/local/bin/mimocode-v2"; \
+	@if [ -f "$(DIST_DIR)/mimocode-x86-64-v2-linux-gnu/usr/bin/mimo" ]; then \
+		sudo cp "$(DIST_DIR)/mimocode-x86-64-v2-linux-gnu/usr/bin/mimo" \
+			/usr/local/bin/mimo-v2; \
+		echo "  /usr/local/bin/mimo-v2"; \
 	fi
 	@echo "✓ Done"
 

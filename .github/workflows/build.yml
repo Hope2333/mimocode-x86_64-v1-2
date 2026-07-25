@@ -145,15 +145,15 @@ jobs:
           [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
           PKG="mimocode-x86-64-v1-linux-gnu"
           mkdir -p "dist/$PKG/usr/bin"
-          cp "$BIN" "dist/$PKG/usr/bin/mimocode"
-          chmod 755 "dist/$PKG/usr/bin/mimocode"
-          tar -czf "dist/${PKG}.tar.gz" -C dist "$PKG/"
-          echo "✓ $(du -h dist/${PKG}.tar.gz | cut -f1)"
+          cp "$BIN" "dist/$PKG/usr/bin/mimo"
+          chmod 755 "dist/$PKG/usr/bin/mimo"
+          XZ_OPT=-9 tar -cJf "dist/${PKG}.tar.xz" -C dist "$PKG/"
+          echo "✓ $(du -h dist/${PKG}.tar.xz | cut -f1)"
 
       - uses: actions/upload-artifact@v4
         with:
           name: mimocode-x86-64-v1-linux-gnu
-          path: dist/mimocode-x86-64-v1-linux-gnu.tar.gz
+          path: dist/mimocode-x86-64-v1-linux-gnu.tar.xz
           retention-days: 90
 
   # ═══════════════════════════════════════════════════════════════════
@@ -213,15 +213,15 @@ jobs:
           [ -f "$BIN" ] || { echo "❌ $BIN not found"; find upstream/packages/opencode/dist -name "mimo" -ls; exit 1; }
           PKG="mimocode-x86-64-v2-linux-gnu"
           mkdir -p "dist/$PKG/usr/bin"
-          cp "$BIN" "dist/$PKG/usr/bin/mimocode"
-          chmod 755 "dist/$PKG/usr/bin/mimocode"
-          tar -czf "dist/${PKG}.tar.gz" -C dist "$PKG/"
-          echo "✓ $(du -h dist/${PKG}.tar.gz | cut -f1)"
+          cp "$BIN" "dist/$PKG/usr/bin/mimo"
+          chmod 755 "dist/$PKG/usr/bin/mimo"
+          XZ_OPT=-9 tar -cJf "dist/${PKG}.tar.xz" -C dist "$PKG/"
+          echo "✓ $(du -h dist/${PKG}.tar.xz | cut -f1)"
 
       - uses: actions/upload-artifact@v4
         with:
           name: mimocode-x86-64-v2-linux-gnu
-          path: dist/mimocode-x86-64-v2-linux-gnu.tar.gz
+          path: dist/mimocode-x86-64-v2-linux-gnu.tar.xz
           retention-days: 90
 
   # ═══════════════════════════════════════════════════════════════════
@@ -239,7 +239,7 @@ jobs:
       - name: Prepare assets
         run: |
           mkdir -p assets
-          find . -name "*.tar.gz" ! -path "./assets/*" -exec cp {} assets/ \;
+          find . -name "*.tar.xz" ! -path "./assets/*" -exec cp {} assets/ \;
           ls -lh assets/
 
       - uses: softprops/action-gh-release@v2

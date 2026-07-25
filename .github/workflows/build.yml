@@ -47,6 +47,13 @@ jobs:
           else
             TAG="v0.1.9"
           fi
+          # Verify tag exists upstream; fallback to latest if not
+          if git ls-remote --tags https://github.com/${{ env.UPSTREAM_REPO }}.git "refs/tags/${TAG}" | grep -q .; then
+            echo "Found upstream tag: $TAG"
+          else
+            echo "Warning: tag $TAG not found upstream, using v0.1.9"
+            TAG="v0.1.9"
+          fi
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "Building upstream ${{ env.UPSTREAM_REPO }} @ $TAG"
 

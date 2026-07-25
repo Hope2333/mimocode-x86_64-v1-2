@@ -33,7 +33,8 @@ jobs:
             cflags: '-march=x86-64 -mtune=generic'
           - arch: x86-64-v2
             march: x86-64-v2
-            cflags: '-march=x86-64-v2 -mtune=generic'
+            cflags: '-march=x86-64-v2 -mtune=generic -mavx'
+            label: 'x86-64-v2+AVX'
         exclude:
           - ${{ !inputs.build_v1 && inputs.build_v1 != '' && matrix.arch == 'x86-64-v1' }}
           - ${{ !inputs.build_v2 && inputs.build_v2 != '' && matrix.arch == 'x86-64-v2' }}
@@ -70,19 +71,21 @@ jobs:
           echo "--- CFLAGS ---"
           echo "$CFLAGS"
           echo "--- GCC march validation ---"
-          gcc -march=${{ matrix.march }} -E -dM - </dev/null | grep -E "(__x86_64__|__tune__|__corei7|__k8|__k10|__znver)" | head -20
+          gcc ${{ matrix.cflags }} -E -dM - </dev/null | grep -E "(__x86_64__|__tune__|__AVX__|__corei7|__k8|__k10|__znver)" | head -20
 
       - name: Build
         run: |
           mkdir -p build-${{ matrix.arch }}
-          if [ -f Makefile ]; then
-            make -j$(nproc) prefix=$PWD/build-${{ matrix.arch }}/usr
+          if [ -f Makefile ] || [ -f makefile ]; then
+            make -j$(nproc)
+            make install DESTDIR=$PWD/build-${{ matrix.arch }} PREFIX=/usr
           elif [ -f CMakeLists.txt ]; then
             cmake -B build-${{ matrix.arch }} \
               -DCMAKE_C_FLAGS="$CFLAGS" \
               -DCMAKE_CXX_FLAGS="$CXXFLAGS" \
               -DCMAKE_INSTALL_PREFIX=$PWD/build-${{ matrix.arch }}/usr
             cmake --build build-${{ matrix.arch }} -j$(nproc)
+            cmake --install build-${{ matrix.arch }}
           elif [ -f configure ]; then
             ./configure --prefix=$PWD/build-${{ matrix.arch }}/usr \
               CFLAGS="$CFLAGS" CXXFLAGS="$CXXFLAGS"
@@ -92,6 +95,31 @@ jobs:
             echo "No recognized build system found. Using generic build."
             echo "Project structure:" > build-${{ matrix.arch }}/build.log
             find . -maxdepth 2 -not -path './.git/*' | head -50 >> build-${{ matrix.arch }}/build.log
+          fi
+
+      - name: Analyze binary ISA
+        run: |
+          BIN=$(find build-${{ matrix.arch }} -type f -exec file {} \; | grep ELF | head -1 | cut -d: -f1)
+          if [ -n "$BIN" ]; then
+            echo "--- Binary info ---"
+            file "$BIN"
+            echo "--- Disasm: AVX instructions present? ---"
+            objdump -d "$BIN" | grep -c 'vaddps\|vmovups\|vfmadd\|vperm' || echo "0"
+            echo "--- Vector instruction mix ---"
+            objdump -d "$BIN" | grep -oE '(v?addps|v?mulps|v?subps|v?movups|v?movaps|paddd|pmulld)' | sort | uniq -c | sort -rn | head -10
+          fi
+
+      - name: Run smoke test
+        run: |
+          BIN=$(find build-${{ matrix.arch }} -type f -exec file {} \; | grep ELF | head -1 | cut -d: -f1)
+          if [ -n "$BIN" ] && [ -x "$BIN" ]; then
+            # Run if we can (may fail if host is aarch64 vs x86_64 target)
+            echo "--- Smoke test ---"
+            if uname -m | grep -q x86_64; then
+              "$BIN" || echo "Binary exited with $?"
+            else
+              echo "(Skip runtime test - host is $(uname -m), target is x86_64)"
+            fi
           fi
 
       - name: Strip binaries
